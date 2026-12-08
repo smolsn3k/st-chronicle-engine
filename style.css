@@ -361,3 +361,24 @@ textarea.ce-in { min-height: 0; resize: vertical; line-height: 1.4; }
 .ce-modal-actions { display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; }
 .ce-modal .ce-btn { border-color: var(--SmartThemeBorderColor, rgba(128, 128, 128, 0.35)); }
 .ce-modal .ce-btn.ce-primary { background: var(--SmartThemeQuoteColor, #7fb7e8); color: #10151c; }
+
+/* ---------- Hardening against host-page styles ---------- */
+/* The wrapper must never create a box, a containing block, or hide its children. */
+#ce-root {
+    display: contents !important;
+    transform: none !important;
+    filter: none !important;
+    perspective: none !important;
+    contain: none !important;
+    will-change: auto !important;
+    backdrop-filter: none !important;
+    visibility: visible !important;
+    opacity: 1 !important;
+}
+#ce-fab { visibility: visible !important; opacity: 1 !important; pointer-events: auto !important; }
+#ce-fab[hidden] { display: none !important; }
+#ce-drawer { position: fixed !important; }
+#ce-drawer.ce-open { visibility: visible !important; opacity: 1 !important; transform: none !important; }
+@media (max-width: 768px) {
+    #ce-drawer { top: auto !important; bottom: 0 !important; left: 0 !important; right: 0 !important; }
+}

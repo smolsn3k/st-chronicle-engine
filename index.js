@@ -1575,6 +1575,34 @@ function buildReport() {
     } else add('#ce-drawer', 'MISSING');
     add('scrim pointer-events', sc ? getComputedStyle(sc).pointerEvents : 'MISSING');
     add('body transform/filter', safe(() => `${getComputedStyle(document.body).transform} / ${getComputedStyle(document.body).filter}`));
+    L.push('', '-- Who styles our elements (host rules touching hiding/positioning) --');
+    const props = ['opacity', 'visibility', 'transform', 'filter', 'contain', 'will-change', 'backdrop-filter', 'perspective', 'display', 'position', 'bottom', 'top', 'height', 'inset'];
+    const hits = [];
+    for (const el of [root, fab, dr].filter(Boolean)) {
+        const name = el.id;
+        if (el.getAttribute('style')) hits.push(`${name} inline style: ${el.getAttribute('style').slice(0, 160)}`);
+        for (const sh of Array.from(document.styleSheets)) {
+            let rules; try { rules = sh.cssRules; } catch { continue; }
+            const walk = (list) => { for (const r of list) {
+                if (r.cssRules && !r.selectorText) { try { walk(r.cssRules); } catch { /* skip */ } continue; }
+                if (!r.selectorText || !r.style) continue;
+                let m = false; try { m = el.matches(r.selectorText); } catch { continue; }
+                if (!m) continue;
+                const set = props.filter((k) => r.style.getPropertyValue(k));
+                if (set.length) hits.push(`${name} <- ${r.selectorText.slice(0, 80)} {${set.map((k) => `${k}:${r.style.getPropertyValue(k)}`).join('; ').slice(0, 120)}} [${(sh.href || 'inline').split('/').slice(-3).join('/')}]`);
+            } };
+            if (rules) walk(rules);
+        }
+    }
+    L.push(...(hits.length ? hits : ['(none found)']));
+    L.push('', '-- Ancestors of drawer (containing-block creators) --');
+    const anc = [];
+    for (let n = dr?.parentElement; n && n !== document.documentElement; n = n.parentElement) {
+        const q = getComputedStyle(n);
+        const flags = ['transform', 'filter', 'perspective', 'contain', 'willChange', 'backdropFilter'].filter((k) => q[k] && q[k] !== 'none' && q[k] !== 'auto' && q[k] !== 'normal');
+        anc.push(`${n.tagName}#${n.id || ''} display=${q.display} vis=${q.visibility} op=${q.opacity}${flags.length ? ` !! ${flags.map((k) => `${k}=${q[k]}`).join(' ')}` : ''}`);
+    }
+    L.push(...(anc.length ? anc : ['(none)']));
     L.push('', '-- Startup steps --', ...(diag.steps.length ? diag.steps : ['(none recorded)']));
     L.push('', '-- Errors --', ...(diag.errors.length ? diag.errors : ['(none)']));
     return L.join('\n');
