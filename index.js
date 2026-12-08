@@ -1357,7 +1357,10 @@ function initFab() {
     const fab = $q('#ce-fab');
     let sx = 0; let sy = 0; let ox = 0; let oy = 0;
     let down = false; let drag = false; let suppressClick = false;
+    let lp = null;
     fab.addEventListener('pointerdown', (e) => {
+        clearTimeout(lp);
+        lp = setTimeout(() => { if (down && !drag) { suppressClick = true; showDiagnostics(); } }, 800);
         down = true; drag = false;
         sx = e.clientX; sy = e.clientY;
         const r = fab.getBoundingClientRect();
@@ -1374,6 +1377,7 @@ function initFab() {
         fab.style.top = `${Math.min(Math.max(0, oy + dy), window.innerHeight - h)}px`;
     });
     fab.addEventListener('pointerup', (e) => {
+        clearTimeout(lp);
         if (!down) return;
         down = false;
         try { fab.releasePointerCapture(e.pointerId); } catch { /* already released */ }
@@ -1396,7 +1400,7 @@ function initFab() {
         if (suppressClick) { suppressClick = false; return; }
         toggleDrawer();
     });
-    fab.addEventListener('pointercancel', () => { down = false; });
+    fab.addEventListener('pointercancel', () => { clearTimeout(lp); down = false; });
     fab.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggleDrawer(); } });
     window.addEventListener('resize', applyFabPos);
 }
@@ -1464,12 +1468,14 @@ function buildSettingsPanel() {
             <label for="ce_lang"><small data-i18n="Language">Language</small></label>
             <select id="ce_lang" class="text_pole">${LANGUAGES.map((l) => `<option value="${l.id}"${l.id === 'auto' ? ' data-i18n="Auto (follow SillyTavern)"' : ''}>${l.id === 'auto' ? 'Auto (follow SillyTavern)' : l.name}</option>`).join('')}</select>
             <div id="ce_open" class="menu_button" data-i18n="Open Chronicle Engine">Open Chronicle Engine</div>
+            <div id="ce_diag" class="menu_button">Run diagnostics</div>
         </div>
     </div>`;
     $('#extensions_settings2').append(html);
     $('#ce_enabled').on('change', function () { S().enabled = this.checked; saveSettings(); refreshPrompt(); render(); });
     $('#ce_fab').on('change', function () { S().showFab = this.checked; saveSettings(); updateFab(); render(); });
     $('#ce_open').on('click', () => toggleDrawer(true));
+    $('#ce_diag').on('click', () => showDiagnostics());
     $('#ce_lang').on('change', function () { S().language = this.value; saveSettings(); applyLanguage(); });
     syncPanel();
 }
@@ -1491,6 +1497,122 @@ function syncPanel() {
     $('#ce_lang').val(S().language);
     $('#ce_enabled').prop('checked', !!S().enabled);
     $('#ce_fab').prop('checked', !!S().showFab);
+}
+
+
+/* ------------------------------------------------------------------ */
+/* Diagnostics                                                         */
+/* ------------------------------------------------------------------ */
+
+const diag = { errors: [], steps: [], t0: Date.now() };
+const diagLog = (msg) => diag.steps.push(`+${Date.now() - diag.t0}ms ${msg}`);
+window.addEventListener('error', (e) => {
+    const f = String(e.filename || '');
+    if (f.includes('chronicle') || f.includes('st-chronicle') || !f) diag.errors.push(`error: ${e.message} @ ${f.split('/').slice(-2).join('/')}:${e.lineno}:${e.colno}`);
+});
+window.addEventListener('unhandledrejection', (e) => {
+    const m = String(e.reason?.stack || e.reason || '');
+    if (/chronicle/i.test(m)) diag.errors.push(`promise: ${m.slice(0, 300)}`);
+});
+
+/** Run one startup step; a failure is recorded instead of killing the rest of init. */
+async function step(name, fn) {
+    try { await fn(); diagLog(`ok   ${name}`); return true; } catch (e) {
+        diagLog(`FAIL ${name}: ${e?.message || e}`);
+        diag.errors.push(`${name}: ${e?.stack || e}`);
+        return false;
+    }
+}
+
+function buildReport() {
+    const L = [];
+    const add = (k, v) => L.push(`${k}: ${v}`);
+    const safe = (fn, d = 'n/a') => { try { return fn(); } catch (e) { return `${d} (${e.message})`; } };
+    add('Chronicle Engine', 'v0.1.0 diagnostics');
+    add('Time', new Date().toISOString());
+    add('UA', navigator.userAgent);
+    add('Viewport', `${window.innerWidth}x${window.innerHeight} dpr=${window.devicePixelRatio} visual=${safe(() => `${Math.round(window.visualViewport.width)}x${Math.round(window.visualViewport.height)}`)}`);
+    add('Touch', `maxTouchPoints=${navigator.maxTouchPoints} pointerEvents=${'PointerEvent' in window}`);
+    add('Mobile media query (<=768px)', safe(() => matchMedia('(max-width: 768px)').matches));
+    L.push('', '-- CSS support --');
+    for (const [n, q] of [['dvh', 'height: 1dvh'], ['color-mix', 'color: color-mix(in srgb, red, blue)'], ['inset', 'inset: 0'], ['backdrop-filter', 'backdrop-filter: blur(1px)'], [':has', 'selector(:has(a))']]) {
+        add(n, safe(() => (q.startsWith('selector') ? CSS.supports(q) : CSS.supports(q))));
+    }
+    L.push('', '-- SillyTavern --');
+    const c = safe(() => ctx(), null);
+    add('SillyTavern global', typeof window.SillyTavern);
+    add('getContext()', c && typeof c === 'object' ? 'ok' : 'FAILED');
+    if (c && typeof c === 'object') {
+        add('extensionSettings', !!c.extensionSettings);
+        add('settings loaded', !!c.extensionSettings?.[MODULE]);
+        add('eventSource / eventTypes', `${!!c.eventSource} / ${!!(c.eventTypes || c.event_types)}`);
+        add('chatId', c.chatId ?? 'none');
+        add('chatMetadata', !!c.chatMetadata);
+        add('chronicles', c.extensionSettings?.[MODULE]?.chronicles?.length ?? 'n/a');
+        add('showFab / enabled', `${c.extensionSettings?.[MODULE]?.showFab} / ${c.extensionSettings?.[MODULE]?.enabled}`);
+        add('saved fab pos', JSON.stringify(c.extensionSettings?.[MODULE]?.fab));
+    }
+    L.push('', '-- DOM --');
+    const root = $q('#ce-root'); const fab = $q('#ce-fab'); const dr = $q('#ce-drawer'); const sc = $q('#ce-scrim');
+    add('#ce-root in body', !!root && root.parentElement === document.body);
+    add('stylesheet loaded', safe(() => !!document.querySelector('link[href*="chronicle" i], link[href*="st-chronicle" i]') || getComputedStyle(fab).position === 'fixed'));
+    if (fab) {
+        const r = fab.getBoundingClientRect(); const cs2 = getComputedStyle(fab);
+        add('fab hidden attr', fab.hidden);
+        add('fab rect', `x=${Math.round(r.left)} y=${Math.round(r.top)} w=${Math.round(r.width)} h=${Math.round(r.height)}`);
+        add('fab on screen', r.width > 0 && r.right > 0 && r.bottom > 0 && r.left < innerWidth && r.top < innerHeight);
+        add('fab css', `display=${cs2.display} visibility=${cs2.visibility} opacity=${cs2.opacity} z=${cs2.zIndex} pos=${cs2.position}`);
+        const top = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+        add('element at fab centre', top ? `${top.tagName}#${top.id || ''}.${String(top.className).slice(0, 40)}` : 'null');
+        add('fab receives taps', top === fab || fab.contains(top));
+    } else add('#ce-fab', 'MISSING');
+    if (dr) {
+        const r = dr.getBoundingClientRect(); const cs2 = getComputedStyle(dr);
+        add('drawer open flag', `${ui.isOpen} class=${dr.className}`);
+        add('drawer rect', `x=${Math.round(r.left)} y=${Math.round(r.top)} w=${Math.round(r.width)} h=${Math.round(r.height)}`);
+        add('drawer css', `visibility=${cs2.visibility} transform=${cs2.transform} height=${cs2.height} z=${cs2.zIndex} display=${cs2.display}`);
+        add('drawer body children', $q('#ce-body')?.children.length ?? 'n/a');
+    } else add('#ce-drawer', 'MISSING');
+    add('scrim pointer-events', sc ? getComputedStyle(sc).pointerEvents : 'MISSING');
+    add('body transform/filter', safe(() => `${getComputedStyle(document.body).transform} / ${getComputedStyle(document.body).filter}`));
+    L.push('', '-- Startup steps --', ...(diag.steps.length ? diag.steps : ['(none recorded)']));
+    L.push('', '-- Errors --', ...(diag.errors.length ? diag.errors : ['(none)']));
+    return L.join('\n');
+}
+
+function showDiagnostics() {
+    $q('#ce-diag')?.remove();
+    const report = buildReport();
+    const el = document.createElement('div');
+    el.id = 'ce-diag';
+    el.style.cssText = 'position:fixed;top:0;left:0;right:0;bottom:0;z-index:2147483000;display:flex;flex-direction:column;gap:8px;padding:12px;background:rgba(0,0,0,.92);color:#eee;font:14px system-ui,sans-serif;';
+    const bs = 'min-height:44px;padding:8px 14px;border-radius:8px;border:1px solid #888;background:#333;color:#fff;font:inherit;';
+    el.innerHTML = `<b>Chronicle Engine diagnostics</b>
+        <textarea readonly style="flex:1;width:100%;box-sizing:border-box;background:#111;color:#9f9;border:1px solid #555;border-radius:8px;padding:8px;font:12px/1.4 monospace;white-space:pre;"></textarea>
+        <div style="display:flex;gap:8px;flex-wrap:wrap">
+            <button type="button" data-a="copy" style="${bs}">Copy report</button>
+            <button type="button" data-a="test" style="${bs}">Tap test</button>
+            <button type="button" data-a="open" style="${bs}">Force open drawer</button>
+            <button type="button" data-a="close" style="${bs}">Close</button>
+        </div><small data-r></small>`;
+    el.querySelector('textarea').value = report;
+    const note = el.querySelector('[data-r]');
+    el.addEventListener('click', async (e) => {
+        const a = e.target?.dataset?.a;
+        if (a === 'close') el.remove();
+        else if (a === 'copy') {
+            const ta = el.querySelector('textarea');
+            try { await navigator.clipboard.writeText(ta.value); note.textContent = 'Copied.'; } catch { ta.removeAttribute('readonly'); ta.select(); ta.setSelectionRange(0, 999999); note.textContent = 'Select-all done: use your keyboard/menu Copy.'; }
+        } else if (a === 'open') {
+            el.remove();
+            try { toggleDrawer(true); setTimeout(() => { const d = $q('#ce-drawer'); const r = d.getBoundingClientRect(); toast(r.height > 50 ? 'success' : 'error', `drawer rect ${Math.round(r.width)}x${Math.round(r.height)} at y=${Math.round(r.top)}`); }, 400); } catch (err) { alert(`toggleDrawer failed: ${err.message}`); }
+        } else if (a === 'test') {
+            note.textContent = 'Tap anywhere on the dark area now…';
+            const once = (ev) => { note.textContent = `Got ${ev.type} on ${ev.target.tagName} at ${Math.round(ev.clientX)},${Math.round(ev.clientY)}`; };
+            el.addEventListener('pointerdown', once, { once: true });
+        }
+    });
+    document.body.append(el);
 }
 
 /* ------------------------------------------------------------------ */
@@ -1517,19 +1639,21 @@ function onMessageReceived() {
 }
 
 jQuery(async () => {
-    loadSettings();
-    buildDom();
-    buildSettingsPanel();
-    translateStatic();
-
-    const c = ctx();
-    const ev = c.eventTypes || c.event_types;
-    c.eventSource.on(ev.CHAT_CHANGED, onChatChanged);
-    c.eventSource.on(ev.GENERATION_STARTED, refreshPrompt);
-    c.eventSource.on(ev.MESSAGE_RECEIVED, onMessageReceived);
-
-    await refreshBooks();
-    refreshPrompt();
-    updateFab();
-    console.log('[Chronicle Engine] loaded');
+    diagLog('init start');
+    await step('loadSettings', loadSettings);
+    await step('buildDom', buildDom);
+    await step('buildSettingsPanel', buildSettingsPanel);
+    await step('translateStatic', translateStatic);
+    await step('events', () => {
+        const c = ctx();
+        const ev = c.eventTypes || c.event_types;
+        c.eventSource.on(ev.CHAT_CHANGED, onChatChanged);
+        c.eventSource.on(ev.GENERATION_STARTED, refreshPrompt);
+        c.eventSource.on(ev.MESSAGE_RECEIVED, onMessageReceived);
+    });
+    await step('refreshBooks', refreshBooks);
+    await step('refreshPrompt', refreshPrompt);
+    await step('updateFab', updateFab);
+    if (diag.errors.length) toast('warning', 'Startup problem. Open Extensions > Chronicle Engine > Run diagnostics.');
+    console.log('[Chronicle Engine] loaded', diag.errors.length ? 'with errors' : 'ok');
 });
