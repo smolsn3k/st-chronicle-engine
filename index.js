@@ -1402,7 +1402,7 @@ function initFab() {
     });
     fab.addEventListener('pointercancel', () => { clearTimeout(lp); down = false; });
     fab.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggleDrawer(); } });
-    window.addEventListener('resize', applyFabPos);
+    window.addEventListener('resize', () => { applyFabPos(); pinDrawer(); });
 }
 
 function toggleDrawer(force) {
@@ -1411,6 +1411,7 @@ function toggleDrawer(force) {
     $q('#ce-drawer').classList.toggle('ce-open', ui.isOpen);
     $q('#ce-scrim').classList.toggle('ce-open', ui.isOpen);
     $q('#ce-drawer').setAttribute('aria-hidden', String(!ui.isOpen));
+    pinDrawer();
     if (ui.isOpen) {
         if (!ui.editId) ui.editId = activeChron()?.id || null;
         refreshBooks().then(() => { if (ui.isOpen && ui.view !== 'edit') render(); });
@@ -1500,6 +1501,45 @@ function syncPanel() {
 }
 
 
+
+/* ------------------------------------------------------------------ */
+/* Compatibility guards (other extensions / themes)                    */
+/* ------------------------------------------------------------------ */
+
+/** STFolder (and similar) tag elements with "stf-hidden" (visibility:hidden, opacity:0). Strip it from our UI. */
+function guardAgainstHostClasses() {
+    const root = $q('#ce-root');
+    if (!root) return;
+    const BAD = ['stf-hidden'];
+    let strips = 0;
+    const clean = (el) => {
+        for (const c of BAD) {
+            if (el.classList?.contains(c)) { el.classList.remove(c); strips++; diagLog(`stripped .${c} from #${el.id || el.tagName}`); }
+        }
+    };
+    const sweep = () => { if (strips < 200) { clean(root); root.querySelectorAll('*').forEach(clean); } };
+    sweep();
+    new MutationObserver((muts) => {
+        if (strips >= 200) return; // host keeps re-adding it; stop fighting
+        for (const m of muts) if (m.type === 'attributes') clean(m.target); else m.addedNodes.forEach((n) => { if (n.nodeType === 1) { clean(n); n.querySelectorAll?.('*').forEach(clean); } });
+    }).observe(root, { subtree: true, attributes: true, attributeFilter: ['class'], childList: true });
+}
+
+/** On mobile, make sure the bottom sheet really sits at the bottom of the screen, whatever the host CSS says. */
+function pinDrawer() {
+    const d = $q('#ce-drawer');
+    if (!d) return;
+    const mobile = window.matchMedia('(max-width: 768px)').matches;
+    const props = ['top', 'bottom', 'left', 'right', 'height', 'width', 'margin', 'translate'];
+    if (!ui.isOpen || !mobile) { props.forEach((k) => d.style.removeProperty(k)); return; }
+    const vh = window.visualViewport?.height || window.innerHeight;
+    const h = Math.round(vh * 0.88);
+    const set = (k, v) => d.style.setProperty(k, v, 'important');
+    set('position', 'fixed'); set('left', '0'); set('right', '0'); set('width', '100%');
+    set('margin', '0'); set('translate', 'none'); set('transform', 'none');
+    set('height', `${h}px`); set('bottom', 'auto'); set('top', `${vh - h}px`);
+}
+
 /* ------------------------------------------------------------------ */
 /* Diagnostics                                                         */
 /* ------------------------------------------------------------------ */
@@ -1571,6 +1611,11 @@ function buildReport() {
         add('drawer open flag', `${ui.isOpen} class=${dr.className}`);
         add('drawer rect', `x=${Math.round(r.left)} y=${Math.round(r.top)} w=${Math.round(r.width)} h=${Math.round(r.height)}`);
         add('drawer css', `visibility=${cs2.visibility} transform=${cs2.transform} height=${cs2.height} z=${cs2.zIndex} display=${cs2.display}`);
+        add('drawer computed', ['position', 'top', 'bottom', 'left', 'right', 'margin', 'translate', 'rotate', 'scale', 'inset', 'contain', 'zoom'].map((k) => `${k}=${cs2[k]}`).join(' '));
+        add('drawer inline style', dr.getAttribute('style') || '(none)');
+        add('drawer offsetParent', dr.offsetParent ? `${dr.offsetParent.tagName}#${dr.offsetParent.id}` : 'null (fixed/none)');
+        add('elements with stf-hidden', document.querySelectorAll('.stf-hidden').length + ` (in our UI: ${document.querySelectorAll('#ce-root .stf-hidden').length})`);
+        add('html/body scrollTop', `${document.documentElement.scrollTop}/${document.body.scrollTop} body.pos=${getComputedStyle(document.body).position} html.transform=${getComputedStyle(document.documentElement).transform}`);
         add('drawer body children', $q('#ce-body')?.children.length ?? 'n/a');
     } else add('#ce-drawer', 'MISSING');
     add('scrim pointer-events', sc ? getComputedStyle(sc).pointerEvents : 'MISSING');
@@ -1672,6 +1717,7 @@ jQuery(async () => {
     await step('buildDom', buildDom);
     await step('buildSettingsPanel', buildSettingsPanel);
     await step('translateStatic', translateStatic);
+    await step('guardAgainstHostClasses', guardAgainstHostClasses);
     await step('events', () => {
         const c = ctx();
         const ev = c.eventTypes || c.event_types;
