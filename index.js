@@ -781,7 +781,7 @@ function pumpModal() {
 /* UI state                                                            */
 /* ------------------------------------------------------------------ */
 
-const ui = { isOpen: false, view: 'dash', editId: null, expanded: new Set(), books: [] };
+const ui = { isOpen: false, view: 'dash', editId: null, expanded: new Set(), books: [], openedAt: 0 };
 
 async function refreshBooks() {
     try { ui.books = await lorebookNames(); } catch { ui.books = []; }
@@ -1356,7 +1356,7 @@ function updateFab() {
 function initFab() {
     const fab = $q('#ce-fab');
     let sx = 0; let sy = 0; let ox = 0; let oy = 0;
-    let down = false; let drag = false;
+    let down = false; let drag = false; let suppressClick = false;
     fab.addEventListener('pointerdown', (e) => {
         down = true; drag = false;
         sx = e.clientX; sy = e.clientY;
@@ -1373,19 +1373,28 @@ function initFab() {
         fab.style.left = `${Math.min(Math.max(0, ox + dx), window.innerWidth - w)}px`;
         fab.style.top = `${Math.min(Math.max(0, oy + dy), window.innerHeight - h)}px`;
     });
-    fab.addEventListener('pointerup', () => {
+    fab.addEventListener('pointerup', (e) => {
         if (!down) return;
         down = false;
+        try { fab.releasePointerCapture(e.pointerId); } catch { /* already released */ }
         if (drag) {
+            suppressClick = true;
+            setTimeout(() => { suppressClick = false; }, 400);
             const w = fab.offsetWidth; const h = fab.offsetHeight;
             S().fab = {
                 x: Math.min(1, Math.max(0, parseFloat(fab.style.left) / Math.max(1, window.innerWidth - w))),
                 y: Math.min(1, Math.max(0, parseFloat(fab.style.top) / Math.max(1, window.innerHeight - h))),
             };
             saveSettings();
-        } else {
-            toggleDrawer();
         }
+    });
+    // Open on click, not pointerup: on touch screens the browser fires a click
+    // after pointerup at the same spot, which used to land on the freshly shown
+    // scrim and close the drawer again immediately.
+    fab.addEventListener('click', (e) => {
+        e.preventDefault();
+        if (suppressClick) { suppressClick = false; return; }
+        toggleDrawer();
     });
     fab.addEventListener('pointercancel', () => { down = false; });
     fab.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggleDrawer(); } });
@@ -1394,6 +1403,7 @@ function initFab() {
 
 function toggleDrawer(force) {
     ui.isOpen = force ?? !ui.isOpen;
+    if (ui.isOpen) ui.openedAt = Date.now();
     $q('#ce-drawer').classList.toggle('ce-open', ui.isOpen);
     $q('#ce-scrim').classList.toggle('ce-open', ui.isOpen);
     $q('#ce-drawer').setAttribute('aria-hidden', String(!ui.isOpen));
@@ -1433,7 +1443,7 @@ function buildDom() {
         if (!k) return;
         if (e.target.open) ui.expanded.add(k); else ui.expanded.delete(k);
     }, true);
-    $q('#ce-scrim').addEventListener('click', () => toggleDrawer(false));
+    $q('#ce-scrim').addEventListener('click', () => { if (Date.now() - ui.openedAt > 350) toggleDrawer(false); });
     $q('#ce-close').addEventListener('click', () => toggleDrawer(false));
     document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && ui.isOpen && !modalOpen) toggleDrawer(false); });
     $q('#ce-file').addEventListener('change', async (e) => {
